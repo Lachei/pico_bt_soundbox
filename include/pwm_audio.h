@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <atomic>
 #include <span>
 #include <cstdint>
 
@@ -22,13 +23,18 @@
 #define DECLARE_SOUND(name) extern "C" const uint8_t name[], name##_end[];
 #define SOUND(name) std::span<const uint8_t>{name, name##_end}
 
-/** Mono mp3 playback via pwm on PIN (10 bit, ~146 kHz carrier @150 MHz), fed by 2 ping-pong dma channels */
+/**
+ * Mono audio via pwm on PIN (10 bit, ~146 kHz carrier @150 MHz), fed by 2 ping-pong dma channels.
+ * Sources: embedded mp3 (play()) or a pcm stream (stream_begin()/stream_write(), e.g. bluetooth).
+ * The stream sample rate is adjusted slightly to keep the ring buffer half full (clock drift compensation).
+ */
 struct pwm_audio {
 	static constexpr uint PIN{0};
 	static constexpr int FILTER_PIN{1}; // gpio used as rc filter tie point, set to high impedance (-1 to disable)
 	static constexpr uint16_t WRAP{1023};
 	static constexpr int BUF_LEN{1152 * 2};
-	static constexpr uint32_t START{1u << 2}, STOP{1u << 3};
+	static constexpr uint32_t RING{1u << 14}; // stream buffer, ~370 ms @44.1 kHz
+	static constexpr uint32_t START{1u << 2}, STOP{1u << 3}, STREAM{1u << 4};
 
 	static pwm_audio &Default() { static pwm_audio a; return a; }
 
@@ -42,6 +48,21 @@ struct pwm_audio {
 	float get_volume() const { return volume / 256.f; }
 	void stop() { xTaskNotify(task, STOP, eSetBits); }
 	bool playing() const { return active; }
+	bool streaming() const { return active && stream; }
+
+	// pcm stream, stream_write() has to be called from a single producer
+	void stream_begin(int sample_rate) {
+		stream_hz = sample_rate;
+		xTaskNotify(task, STREAM, eSetBits);
+	}
+	void stream_write(const int16_t *s, int frames, int channels = 1) {
+		volume=200;
+		uint32_t w = wr.load(std::memory_order_relaxed), r = rd.load(std::memory_order_acquire);
+		for (int i = 0; i < frames && w - r < RING; ++i, s += channels)
+			ring[w++ % RING] = channels == 2 ? int16_t((s[0] + s[1]) / 2) : s[0];
+		wr.store(w, std::memory_order_release);
+	}
+	void stream_end() { stop(); }
 
 private:
 	uint slice{pwm_gpio_to_slice_num(PIN)};
@@ -58,6 +79,11 @@ private:
 	int pcm_pos{}, pcm_len{}, hz{};
 	int last{-1};
 	volatile bool active{};
+
+	int16_t ring[RING]{};
+	std::atomic<uint32_t> wr{}, rd{};
+	volatile int stream_hz{44100};
+	bool stream{}, primed{};
 
 	pwm_audio() {
 		gpio_set_function(PIN, GPIO_FUNC_PWM);
@@ -99,10 +125,14 @@ private:
 		for (;;) {
 			uint32_t bits{};
 			xTaskNotifyWait(0, ~0u, &bits, portMAX_DELAY);
-			if (bits & (START | STOP))
+			if (bits & (START | STOP | STREAM))
 				a.halt();
 			if (bits & START) {
 				a.start();
+				continue;
+			}
+			if (bits & STREAM) {
+				a.start_stream();
 				continue;
 			}
 			for (int i: {0, 1}) {
@@ -134,9 +164,21 @@ private:
 		      10 + (mp3[6] << 21 | mp3[7] << 14 | mp3[8] << 7 | mp3[9]) : 0;
 		mp3dec_init(&dec);
 		pcm_pos = pcm_len = hz = 0;
+		stream = false;
+		if (decode_frame())
+			run();
+	}
+
+	void start_stream() {
+		stream = true;
+		primed = false;
+		rd.store(wr.load(std::memory_order_acquire), std::memory_order_release);
+		set_rate(stream_hz);
+		run();
+	}
+
+	void run() {
 		last = -1;
-		if (!decode_frame())
-			return;
 		for (int i: {0, 1}) {
 			dma_channel_config c = dma_channel_get_default_config(ch[i]);
 			channel_config_set_transfer_data_size(&c, DMA_SIZE_16);
@@ -158,17 +200,39 @@ private:
 		hw_write_masked(&dma_hw->ch[ch[i]].al1_ctrl, uint(ch[i]) << DMA_CH0_CTRL_TRIG_CHAIN_TO_LSB, DMA_CH0_CTRL_TRIG_CHAIN_TO_BITS);
 	}
 
+	static uint16_t to_pwm(int s, int vol) { return uint16_t(((s * vol >> 8) + 32768) >> 6); }
+
 	bool fill(uint16_t *dst) {
 		const int vol = volume;
+		if (stream) {
+			uint32_t r = rd.load(std::memory_order_relaxed), avail = wr.load(std::memory_order_acquire) - r;
+			primed |= avail >= RING / 2;
+			for (int i = 0; i < BUF_LEN; ++i) {
+				primed &= avail > 0;
+				dst[i] = primed ? (--avail, to_pwm(ring[r++ % RING], vol)) : WRAP / 2;
+			}
+			rd.store(r, std::memory_order_release);
+			if (primed) // ~15 ppm per step, max ~0.2 %
+				set_rate(stream_hz, std::clamp((int(avail) - int(RING / 2)) / 64, -128, 128));
+			return true;
+		}
 		for (int i = 0; i < BUF_LEN; ++i) {
 			if (pcm_pos == pcm_len && !decode_frame()) {
 				for (; i < BUF_LEN; ++i)
 					dst[i] = WRAP / 2;
 				return false;
 			}
-			dst[i] = uint16_t(((pcm[pcm_pos++] * vol >> 8) + 32768) >> 6);
+			dst[i] = to_pwm(pcm[pcm_pos++], vol);
 		}
 		return true;
+	}
+
+	// sample rate as fraction X/Y of clk_sys, adj > 0 plays faster
+	void set_rate(int rate, int adj = 0) {
+		uint64_t clk = clock_get_hz(clk_sys);
+		uint32_t x = std::max<uint32_t>(1, uint32_t((0xffffu - 256) * uint64_t(rate) / clk));
+		uint32_t y = uint32_t((x * clk + rate / 2) / rate);
+		dma_timer_set_fraction(timer, uint16_t(x), uint16_t(std::clamp<int>(int(y) - adj, int(x), 0xffff)));
 	}
 
 	bool decode_frame() {
@@ -186,7 +250,7 @@ private:
 				pcm[i] = mp3d_sample_t((pcm[2 * i] + pcm[2 * i + 1]) / 2);
 		if (info.hz != hz) {
 			hz = info.hz;
-			dma_timer_set_fraction(timer, 1, uint16_t((clock_get_hz(clk_sys) + hz / 2) / hz));
+			set_rate(hz);
 		}
 		pcm_pos = 0;
 		return true;

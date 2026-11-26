@@ -59,6 +59,9 @@ target_link_libraries(musicbox
         hardware_pwm
         hardware_dma
         pico_cyw43_arch_lwip_sys_freertos
+        pico_btstack_cyw43
+        pico_btstack_classic
+        pico_btstack_sbc_decoder
         FreeRTOS-Kernel-Heap4 # FreeRTOS kernel and dynamic heap
         musicbox-sounds
 )

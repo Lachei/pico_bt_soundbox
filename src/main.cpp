@@ -16,6 +16,7 @@
 #include "measurements.h"
 #include "crypto_storage.h"
 #include "pwm_audio.h"
+#include "bt_audio_sink.h"
 
 DECLARE_SOUND(music)
 
@@ -55,6 +56,7 @@ void startup_task(void *) {
     xTaskCreate(usb_comm_task, "usb_comm", 512, NULL, 1, NULL);
     cyw43_arch_gpio_put(CYW43_WL_GPIO_LED_PIN, 0);
     pwm_audio::Default().play(SOUND(music), .3f);
+    bt_audio_sink::Default().init();
     vTaskDelete(NULL); // remove this task for efficiency reasions
 }
 
