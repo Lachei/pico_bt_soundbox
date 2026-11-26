@@ -5,8 +5,6 @@
 #include "log_storage.h"
 #include "settings.h"
 #include "measurements.h"
-#include "wifi_storage.h"
-#include "access_point.h"
 
 // handle exactly one command from the input stream at a time (should be called in an endless loop)
 static constexpr inline void handle_usb_command(std::istream &in = std::cin, std::ostream &out = std::cout) {
@@ -61,10 +59,6 @@ static constexpr inline void handle_usb_command(std::istream &in = std::cin, std
 		out << "settings:\n";
 		out << "-------------\n";
 		out << settings::Default();
-		out << "wifi:\n";
-		out << "-------------\n";
-		out << wifi_storage::Default();
-		out << "Access point active: " << (access_point::Default().active ? "true": "false") << '\n';
 	} else if (command == "set") {
 		in >> settings::Default(); // sets fail bit on error
 		if (!in)
@@ -74,23 +68,6 @@ static constexpr inline void handle_usb_command(std::istream &in = std::cin, std
 		cyw43_arch_enable_sta_mode();
 	} else if (command == "disable_wifi" || command == "dw") {
 		cyw43_arch_disable_sta_mode();
-	} else if (command == "enable_ap" || command == "ea") {
-		access_point::Default().init();
-	} else if (command == "disable_ap" || command == "da") {
-		access_point::Default().deinit();
-	} else if (command == "connect_wifi" || command == "cw") {
-		std::string ssid, pwd;
-		in >> ssid >> pwd;
-		wifi_storage::Default().ssid_wifi.fill(ssid);
-		wifi_storage::Default().pwd_wifi.fill(pwd);
-		wifi_storage::Default().wifi_connected = false;
-		wifi_storage::Default().wifi_changed = true;
-		if (PICO_OK != persistent_storage_t::Default().write(
-			wifi_storage::Default().ssid_wifi, &persistent_storage_layout::ssid_wifi))
-			LogError("Failed to store ssid_wifi");
-		if (PICO_OK != persistent_storage_t::Default().write(
-			wifi_storage::Default().pwd_wifi, &persistent_storage_layout::pwd_wifi))
-			LogError("Failed to store pwd_wifi");
 	} else if (command == "set_log_level" || command == "sll") {
 		std::string level;
 		in >> level;

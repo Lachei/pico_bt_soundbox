@@ -7,18 +7,19 @@ if (NOT FREERTOS_KERNEL_PATH AND NOT DEFINED ENV{FREERTOS_KERNEL_PATH})
 endif()
 
 if (NOT PICO_BOARD)
-        message("No board set, defaulting to pico_w")
-        set(PICO_BOARD pico_w)
+        message("No board set, defaulting to pico2_w")
+        set(PICO_BOARD pico2_w)
 endif()
 
 include(pico_sdk_import.cmake)
 include(pico_extras_import_optional.cmake)
 include(FreeRTOS_Kernel_import.cmake)
 include(cmake/html_pages_library.cmake)
+include(cmake/sounds_library.cmake)
 
 add_compile_options(-Wall)
 
-project(dcdc-converter C CXX)
+project(musicbox C CXX ASM)
 
 pico_sdk_init()
 
@@ -30,46 +31,38 @@ endif()
 
 
 # ----------------------------------------------------------------------------
-# Website content
+# Sounds
 # ----------------------------------------------------------------------------
-add_html_pages_library(NAME dcdc-converter-html SOURCES
-        ${CMAKE_CURRENT_SOURCE_DIR}/http_content/404.html
-        ${CMAKE_CURRENT_SOURCE_DIR}/http_content/index.html
-        ${CMAKE_CURRENT_SOURCE_DIR}/http_content/style.css
-        ${CMAKE_CURRENT_SOURCE_DIR}/http_content/internet.html
-        ${CMAKE_CURRENT_SOURCE_DIR}/http_content/overview.html
-        ${CMAKE_CURRENT_SOURCE_DIR}/http_content/settings.html
+set(MUSIC_FILE ${CMAKE_CURRENT_SOURCE_DIR}/sounds/river_flows_in_you_single.mp3 CACHE FILEPATH "mp3 file embedded as music")
+message("Embedding music file: ${MUSIC_FILE}")
+add_sounds_library(NAME musicbox-sounds SOURCES
+        music=${MUSIC_FILE}
 )
 
 
 # ----------------------------------------------------------------------------
 # Executable
 # ----------------------------------------------------------------------------
-add_executable(dcdc-converter
+add_executable(musicbox
         src/main.cpp
-        src/dhcpserver.c
-        src/dnsserver.c
         src/log_storage.cpp
-        src/ntp_client.cpp
 )
-set_property(TARGET dcdc-converter PROPERTY CXX_STANDARD 23)
-target_compile_definitions(dcdc-converter PRIVATE
-        WIFI_SSID=\"${WIFI_SSID}\"
-        WIFI_PASSWORD=\"${WIFI_PASSWORD}\"
-)
-target_include_directories(dcdc-converter PRIVATE
+set_property(TARGET musicbox PROPERTY CXX_STANDARD 23)
+target_include_directories(musicbox PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/include
+        ${CMAKE_CURRENT_SOURCE_DIR}/external/minimp3
 )
-target_link_libraries(dcdc-converter
+target_link_libraries(musicbox
         pico_stdlib
         pico_mbedtls
         hardware_flash
+        hardware_pwm
+        hardware_dma
         pico_cyw43_arch_lwip_sys_freertos
-        pico_lwip_mdns
         FreeRTOS-Kernel-Heap4 # FreeRTOS kernel and dynamic heap
-        dcdc-converter-html
+        musicbox-sounds
 )
-pico_add_extra_outputs(dcdc-converter)
-pico_enable_stdio_usb(dcdc-converter 1)
-pico_enable_stdio_uart(dcdc-converter 0)
+pico_add_extra_outputs(musicbox)
+pico_enable_stdio_usb(musicbox 1)
+pico_enable_stdio_uart(musicbox 0)
 
